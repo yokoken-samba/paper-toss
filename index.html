@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>まるめてポイッ！</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif; background: #222; color: #333; }
+  #view { position: fixed; inset: 0; }
+  #hud { position: fixed; top: 8px; left: 8px; right: 8px; display: flex; justify-content: space-between; gap: 8px; pointer-events: none; }
+  .pill { background: rgba(255,255,255,.9); border-radius: 999px; padding: 6px 12px; font-weight: bold; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
+  #panel { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); width: min(460px, calc(100% - 16px)); background: rgba(255,255,255,.93); border-radius: 14px; padding: 10px 14px; box-shadow: 0 2px 10px rgba(0,0,0,.35); }
+  .row { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+  .row label { width: 4.5em; font-weight: bold; white-space: nowrap; }
+  .row input { flex: 1; height: 28px; }
+  .row output { width: 3.6em; text-align: right; font-variant-numeric: tabular-nums; }
+  button { font: inherit; font-weight: bold; border: 0; border-radius: 10px; padding: 10px 18px; cursor: pointer; color: #fff; background: #d0504a; }
+  button:disabled { opacity: .45; cursor: default; }
+  #throwBtn { width: 100%; font-size: 1.15rem; margin-top: 4px; }
+  #msg { position: fixed; top: 32%; left: 50%; transform: translate(-50%, -50%); font-size: clamp(1.6rem, 6vw, 2.6rem); font-weight: 900; color: #fff; text-shadow: 0 2px 6px rgba(0,0,0,.6), 0 0 2px #000; pointer-events: none; text-align: center; opacity: 0; transition: opacity .25s; white-space: nowrap; }
+  #msg.show { opacity: 1; }
+  #msg small { display: block; font-size: .5em; }
+  #overlay { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  #overlay.hidden { display: none; }
+  #modal { background: #fff; border-radius: 16px; padding: 18px 22px; width: min(420px, 100%); text-align: center; line-height: 1.6; }
+  #modal h2 { margin: .2em 0 .4em; }
+  .small { font-size: .85rem; color: #666; }
+  table.res { margin: 8px auto; border-collapse: collapse; }
+  table.res td { padding: 2px 10px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+} }
+</script>
+</head>
+<body>
+<div id="view"></div>
+<div id="hud">
+  <span class="pill" id="count">1 / 3 投目</span>
+  <span class="pill">🍃 風 <span id="wind">-</span></span>
+  <span class="pill" id="score">0 点</span>
+</div>
+<div id="msg"></div>
+<div id="panel">
+  <div class="row"><label>📐 角度</label><input id="pitch" type="range" min="10" max="80" value="40"><output id="pitchV"></output></div>
+  <div class="row"><label>↔️ 向き</label><input id="yaw" type="range" min="-25" max="25" value="0" step="0.5"><output id="yawV"></output></div>
+  <div class="row"><label>💪 強さ</label><input id="power" type="range" min="1" max="100" value="50"><output id="powerV"></output></div>
+  <button id="throwBtn">🗑️ 投げる！</button>
+</div>
+<div id="overlay"><div id="modal"></div></div>
+
+<script type="module">
+import * as THREE from "three";
+import * as CANNON from "cannon-es";
+
+const $ = (id) => document.getElementById(id);
+const rand = (a, b) => a + Math.random() * (b - a);
+const THROWS = 3;
+const BALL_R = 0.045, BIN_R = 0.19, BIN_H = 0.34, WALL_T = 0.02;
+const START = new THREE.Vector3(0.28, 1.15, 0);
+const BEST_KEY = "papertoss.best.v1";
+
+// ===== 3D 表示 =====
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+renderer.shadowMap.enabled = true;
+$("view").appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color("#e9e2d4");
+const camera = new THREE.PerspectiveCamera(52, 1, 0.05, 50);
+camera.position.set(-0.25, 1.85, 1.4);
+camera.lookAt(0.05, 0.4, -2.6);
+
+scene.add(new THREE.HemisphereLight("#fff8ee", "#8a7a66", 0.9));
+const sun = new THREE.DirectionalLight("#ffffff", 1.1);
+sun.position.set(2, 5, 2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -6, near: 0.5, far: 15 });
+scene.add(sun);
+
+// 部屋：フローリング・壁・机
+const floorTex = (() => {
+  const c = document.createElement("canvas"); c.width = 256; c.height = 256;
+  const g = c.getContext("2d");
+  for (let i = 0; i < 8; i++) { g.fillStyle = i % 2 ? "#b98b5c" : "#c79a69"; g.fillRect(0, i * 32, 256, 32); g.fillStyle = "rgba(0,0,0,.15)"; g.fillRect(0, i * 32, 256, 1); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(3, 6); t.colorSpace = THREE.SRGBColorSpace; return t;
+})();
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(8, 12), new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.8 }));
+floor.rotation.x = -Math.PI / 2; floor.position.z = -3; floor.receiveShadow = true; scene.add(floor);
+const wallMat = new THREE.MeshStandardMaterial({ color: "#f3efe6" });
+const back = new THREE.Mesh(new THREE.PlaneGeometry(8, 3), wallMat); back.position.set(0, 1.5, -6); back.receiveShadow = true; scene.add(back);
+for (const s of [-1, 1]) { const w = new THREE.Mesh(new THREE.PlaneGeometry(12, 3), wallMat); w.rotation.y = -s * Math.PI / 2; w.position.set(s * 3, 1.5, -3); w.receiveShadow = true; scene.add(w); }
+const win = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1), new THREE.MeshBasicMaterial({ color: "#bfe3ff" }));
+win.position.set(-1.2, 1.7, -5.99); scene.add(win);
+
+// ゴミ箱（上が開いた円筒）
+const binGroup = new THREE.Group();
+const binMat = new THREE.MeshStandardMaterial({ color: "#4a7bd0", side: THREE.DoubleSide, roughness: 0.6 });
+const binSide = new THREE.Mesh(new THREE.CylinderGeometry(BIN_R, BIN_R * 0.85, BIN_H, 32, 1, true), binMat);
+binSide.position.y = BIN_H / 2; binSide.castShadow = true; binSide.receiveShadow = true; binGroup.add(binSide);
+const binBottom = new THREE.Mesh(new THREE.CircleGeometry(BIN_R * 0.85, 32), new THREE.MeshStandardMaterial({ color: "#3a62a8" }));
+binBottom.rotation.x = -Math.PI / 2; binBottom.position.y = 0.005; binGroup.add(binBottom);
+const rim = new THREE.Mesh(new THREE.TorusGeometry(BIN_R, 0.012, 8, 32), new THREE.MeshStandardMaterial({ color: "#2f4f8a" }));
+rim.rotation.x = Math.PI / 2; rim.position.y = BIN_H; binGroup.add(rim);
+scene.add(binGroup);
+
+// 丸めた紙（でこぼこの球）
+const paperGeo = new THREE.IcosahedronGeometry(BALL_R, 2);
+{ const p = paperGeo.attributes.position; for (let i = 0; i < p.count; i++) { const v = new THREE.Vector3().fromBufferAttribute(p, i).multiplyScalar(rand(0.82, 1.12)); p.setXYZ(i, v.x, v.y, v.z); } paperGeo.computeVertexNormals(); }
+const paper = new THREE.Mesh(paperGeo, new THREE.MeshStandardMaterial({ color: "#fbfbf6", flatShading: true, roughness: 0.95 }));
+paper.castShadow = true; scene.add(paper);
+
+// 軌道ガイド（序盤だけ見せる）
+const guide = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({ color: "#d0504a", dashSize: 0.06, gapSize: 0.05 }));
+scene.add(guide);
+
+// ===== 物理 =====
+const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
+const mBall = new CANNON.Material("ball"), mFloor = new CANNON.Material("floor"), mBin = new CANNON.Material("bin");
+world.addContactMaterial(new CANNON.ContactMaterial(mBall, mFloor, { restitution: 0.3, friction: 0.5 }));
+world.addContactMaterial(new CANNON.ContactMaterial(mBall, mBin, { restitution: 0.25, friction: 0.3 }));
+const floorBody = new CANNON.Body({ mass: 0, material: mFloor, shape: new CANNON.Plane() });
+floorBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0); world.addBody(floorBody);
+const backBody = new CANNON.Body({ mass: 0, material: mFloor, shape: new CANNON.Plane() });
+backBody.position.set(0, 0, -6); world.addBody(backBody);
+for (const s of [-1, 1]) { const b = new CANNON.Body({ mass: 0, material: mFloor, shape: new CANNON.Plane() }); b.quaternion.setFromEuler(0, -s * Math.PI / 2, 0); b.position.set(s * 3, 0, 0); world.addBody(b); }
+
+// ゴミ箱の当たり判定：上に向かって少し広がる側面を細い板16枚で近似＋底
+const binBody = new CANNON.Body({ mass: 0, material: mBin });
+const N = 16, rMid = BIN_R * 0.925, slant = Math.atan2(BIN_R * 0.15, BIN_H);
+for (let i = 0; i < N; i++) {
+  const a = (i / N) * Math.PI * 2;
+  const q = new CANNON.Quaternion().setFromEuler(0, -a, 0).mult(new CANNON.Quaternion().setFromEuler(0, 0, -slant));
+  binBody.addShape(new CANNON.Box(new CANNON.Vec3(WALL_T / 2, BIN_H / 2, Math.PI * rMid / N + 0.004)), new CANNON.Vec3(Math.cos(a) * rMid, BIN_H / 2, Math.sin(a) * rMid), q);
+}
+binBody.addShape(new CANNON.Cylinder(BIN_R * 0.85, BIN_R * 0.85, 0.01, 16), new CANNON.Vec3(0, 0.005, 0));
+world.addBody(binBody);
+
+const ball = new CANNON.Body({ mass: 0.02, material: mBall, shape: new CANNON.Sphere(BALL_R), linearDamping: 0.08, angularDamping: 0.3 });
+world.addBody(ball);
+// 底に落ちたときは数えず、側面やふちに当たったときだけ「タッチ」とする
+ball.addEventListener("collide", (e) => { if (e.body === binBody && ball.position.y > BALL_R + 0.03) G.touchedBin = true; });
+
+// ===== ゲーム進行 =====
+const G = { n: 0, total: 0, results: [], flying: false, t: 0, still: 0, wind: 0, touchedBin: false };
+
+function placeBin() {
+  const z = -rand(2.0, 4.0), x = rand(-0.9, 0.9);
+  binBody.position.set(x, 0, z);
+  binGroup.position.set(x, 0, z);
+  G.binDist = Math.hypot(x, z);
+}
+
+// 投げるまでは物理を進めないので、紙は手元で止まっている
+function resetBall() {
+  ball.velocity.setZero(); ball.angularVelocity.setZero();
+  ball.position.set(START.x, START.y, START.z);
+  ball.quaternion.set(0, 0, 0, 1);
+  syncBall();
+}
+
+function newThrow() {
+  G.flying = false; G.t = 0; G.still = 0; G.touchedBin = false;
+  G.wind = Math.round(rand(-1.2, 1.2) * 10) / 10;
+  placeBin(); resetBall();
+  $("count").textContent = `${G.n + 1} / ${THROWS} 投目`;
+  const w = Math.abs(G.wind);
+  $("wind").textContent = w < 0.15 ? "なし" : `${G.wind < 0 ? "⬅️" : "➡️"} ${w.toFixed(1)}`;
+  $("throwBtn").disabled = false;
+  updateGuide();
+}
+
+const speedOf = () => 2.5 + ($("power").value / 100) * 6;
+function launchVel() {
+  const p = THREE.MathUtils.degToRad(+$("pitch").value), y = THREE.MathUtils.degToRad(+$("yaw").value), v = speedOf();
+  return new THREE.Vector3(Math.sin(y) * Math.cos(p) * v, Math.sin(p) * v, -Math.cos(y) * Math.cos(p) * v);
+}
+
+function updateGuide() {
+  const yaw = +$("yaw").value;
+  $("pitchV").textContent = $("pitch").value + "°";
+  $("yawV").textContent = (yaw > 0 ? "右" : yaw < 0 ? "左" : "") + Math.abs(yaw) + "°";
+  $("powerV").textContent = $("power").value;
+  if (G.flying) { guide.visible = false; return; }
+  const v = launchVel(), pts = [];
+  for (let t = 0; t <= 0.4; t += 0.02) pts.push(new THREE.Vector3(START.x + v.x * t, START.y + v.y * t - 4.91 * t * t, START.z + v.z * t));
+  guide.geometry.setFromPoints(pts); guide.computeLineDistances(); guide.visible = true;
+}
+["pitch", "yaw", "power"].forEach((id) => $(id).addEventListener("input", updateGuide));
+
+function throwBall() {
+  if (G.flying || $("throwBtn").disabled) return;
+  const v = launchVel();
+  ball.velocity.set(v.x, v.y, v.z);
+  ball.angularVelocity.set(rand(-8, 8), rand(-8, 8), rand(-8, 8));
+  G.flying = true; G.t = 0; G.still = 0; G.touchedBin = false;
+  $("throwBtn").disabled = true;
+  guide.visible = false;
+}
+$("throwBtn").addEventListener("click", throwBall);
+
+function isIn() {
+  const dx = ball.position.x - binBody.position.x, dz = ball.position.z - binBody.position.z;
+  return Math.hypot(dx, dz) < BIN_R - 0.01 && ball.position.y < BIN_H;
+}
+
+function settle() {
+  G.flying = false;
+  let pts = 0, text, sub = "";
+  if (isIn()) {
+    const swish = !G.touchedBin;
+    pts = 100 + Math.round(G.binDist * 20) + (swish ? 50 : 0);
+    text = swish ? "🎯 スパッ！" : "🎉 カコン…イン！";
+    sub = `+${pts}点${swish ? "（ノータッチ +50）" : ""}`;
+    G.results.push({ in: true, swish, pts, dist: G.binDist });
+  } else {
+    const d = Math.hypot(ball.position.x - binBody.position.x, ball.position.z - binBody.position.z);
+    text = d < 0.45 ? "😣 おしい！" : "💨 はずれ…";
+    G.results.push({ in: false, pts: 0, dist: G.binDist });
+  }
+  G.total += pts; G.n++;
+  $("score").textContent = `${G.total} 点`;
+  showMsg(text, sub);
+  setTimeout(() => { hideMsg(); G.n >= THROWS ? showResult() : newThrow(); }, 1700);
+}
+
+function showMsg(t, sub = "") { $("msg").innerHTML = t + (sub ? `<small>${sub}</small>` : ""); $("msg").classList.add("show"); }
+function hideMsg() { $("msg").classList.remove("show"); }
+
+function loadBest() { try { return JSON.parse(localStorage.getItem(BEST_KEY)) || 0; } catch { return 0; } }
+function showResult() {
+  const best = loadBest(), isBest = G.total > best;
+  if (isBest) try { localStorage.setItem(BEST_KEY, JSON.stringify(G.total)); } catch {}
+  const ins = G.results.filter((r) => r.in).length;
+  const rank = ins === 3 ? (G.results.every((r) => r.swish) ? "👑 ゴミ箱の神" : "🏆 パーフェクト！") : ins === 2 ? "🥈 なかなかの腕前" : ins === 1 ? "🥉 1本決めた！" : "🐣 つぎはがんばろう";
+  $("modal").innerHTML = `<h2>${rank}</h2>
+    <table class="res">${G.results.map((r, i) => `<tr><td>${i + 1}投目</td><td>${r.dist.toFixed(1)}m</td><td>${r.in ? (r.swish ? "🎯 スパッ" : "🎉 イン") : "💨 はずれ"}</td><td>${r.pts}点</td></tr>`).join("")}</table>
+    <p style="font-size:1.4rem"><b>合計 ${G.total} 点</b>${isBest ? "<br>✨ 自己ベスト更新！" : ""}</p>
+    <p class="small">自己ベスト ${Math.max(best, G.total)} 点</p>
+    <button id="again">🔁 もう一回</button>`;
+  $("overlay").classList.remove("hidden");
+  $("again").onclick = startGame;
+}
+
+function showIntro() {
+  $("modal").innerHTML = `<h2>🗑️ まるめてポイッ！</h2>
+    <p>丸めた紙を、ゴミ箱に投げ入れよう。<br>チャンスは <b>3投</b>！</p>
+    <p class="small" style="text-align:left">📐 角度・↔️ 向き・💪 強さ を決めて「投げる！」<br>🔴 点線は投げはじめの向きの目安<br>🍃 風で少し流されるよ<br>🎯 遠いほど高得点、ふちに当てずに入れるとボーナス</p>
+    <p class="small">自己ベスト ${loadBest()} 点</p>
+    <button id="go">▶️ スタート</button>`;
+  $("overlay").classList.remove("hidden");
+  $("go").onclick = startGame;
+}
+
+function startGame() {
+  $("overlay").classList.add("hidden");
+  G.n = 0; G.total = 0; G.results = [];
+  $("score").textContent = "0 点";
+  newThrow();
+}
+
+function syncBall() {
+  paper.position.copy(ball.position);
+  paper.quaternion.copy(ball.quaternion);
+}
+
+// ===== ループ =====
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (G.flying) {
+    // 風：横方向の空気の流れに引っぱられる
+    ball.applyForce(new CANNON.Vec3(0.015 * (G.wind - ball.velocity.x), 0, 0));
+    world.step(1 / 240, dt, 12);
+    G.t += dt;
+    G.still = ball.velocity.length() < 0.06 ? G.still + dt : 0;
+    if ((G.t > 0.4 && G.still > 0.35) || G.t > 7 || ball.position.y < -1) settle();
+  }
+  syncBall();
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.fov = w < h ? 68 : 52;
+  camera.updateProjectionMatrix();
+}
+addEventListener("resize", resize);
+resize();
+placeBin(); resetBall(); updateGuide();
+showIntro();
+requestAnimationFrame(loop);
+window.__T = { G, ball, binBody, world, launchVel, isIn, settle };
+</script>
+</body>
+</html>
