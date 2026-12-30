@@ -249,11 +249,18 @@ function showResult() {
 function showIntro() {
   $("modal").innerHTML = `<h2>🗑️ まるめてポイッ！</h2>
     <p>丸めた紙を、ゴミ箱に投げ入れよう。<br>チャンスは <b>3投</b>！</p>
-    <p class="small" style="text-align:left">📐 角度・↔️ 向き・💪 強さ を決めて「投げる！」<br>🔴 点線は投げはじめの向きの目安<br>🍃 風で少し流されるよ<br>🎯 遠いほど高得点、ふちに当てずに入れるとボーナス</p>
     <p class="small">自己ベスト ${loadBest()} 点</p>
-    <button id="go">▶️ スタート</button>`;
+    <button id="go">▶️ スタート</button> <button id="help" style="background:#888">❓ ヘルプ</button>`;
   $("overlay").classList.remove("hidden");
   $("go").onclick = startGame;
+  $("help").onclick = showHelp;
+}
+
+function showHelp() {
+  $("modal").innerHTML = `<h2>❓ 遊び方</h2>
+    <p class="small" style="text-align:left">📐 角度・↔️ 向き・💪 強さ を決めて「投げる！」<br>🔴 点線は投げはじめの向きの目安<br>🍃 風で少し流されるよ<br>🎯 遠いほど高得点、ふちに当てずに入れるとボーナス</p>
+    <button id="back">↩️ もどる</button>`;
+  $("back").onclick = showIntro;
 }
 
 function startGame() {
