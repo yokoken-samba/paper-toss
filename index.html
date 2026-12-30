@@ -136,15 +136,22 @@ const backBody = new CANNON.Body({ mass: 0, material: mFloor, shape: new CANNON.
 backBody.position.set(0, 0, -6); world.addBody(backBody);
 for (const s of [-1, 1]) { const b = new CANNON.Body({ mass: 0, material: mFloor, shape: new CANNON.Plane() }); b.quaternion.setFromEuler(0, -s * Math.PI / 2, 0); b.position.set(s * 3, 0, 0); world.addBody(b); }
 
-// ゴミ箱の当たり判定：上に向かって少し広がる側面を細い板16枚で近似＋底
+// ゴミ箱の当たり判定：上に向かって少し広がる側面を細い板16枚で近似＋底（サイズ s 倍）
 const binBody = new CANNON.Body({ mass: 0, material: mBin });
-const N = 16, rMid = BIN_R * 0.925, slant = Math.atan2(BIN_R * 0.15, BIN_H);
-for (let i = 0; i < N; i++) {
-  const a = (i / N) * Math.PI * 2;
-  const q = new CANNON.Quaternion().setFromEuler(0, -a, 0).mult(new CANNON.Quaternion().setFromEuler(0, 0, -slant));
-  binBody.addShape(new CANNON.Box(new CANNON.Vec3(WALL_T / 2, BIN_H / 2, Math.PI * rMid / N + 0.004)), new CANNON.Vec3(Math.cos(a) * rMid, BIN_H / 2, Math.sin(a) * rMid), q);
+function buildBinBody(s) {
+  binBody.shapes.length = 0; binBody.shapeOffsets.length = 0; binBody.shapeOrientations.length = 0;
+  const R = BIN_R * s, H = BIN_H * s;
+  const N = 16, rMid = R * 0.925, slant = Math.atan2(R * 0.15, H);
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * Math.PI * 2;
+    const q = new CANNON.Quaternion().setFromEuler(0, -a, 0).mult(new CANNON.Quaternion().setFromEuler(0, 0, -slant));
+    binBody.addShape(new CANNON.Box(new CANNON.Vec3(WALL_T / 2, H / 2, Math.PI * rMid / N + 0.004)), new CANNON.Vec3(Math.cos(a) * rMid, H / 2, Math.sin(a) * rMid), q);
+  }
+  binBody.addShape(new CANNON.Cylinder(R * 0.85, R * 0.85, 0.01, 16), new CANNON.Vec3(0, 0.005, 0));
+  binBody.aabbNeedsUpdate = true;
+  binGroup.scale.setScalar(s);
 }
-binBody.addShape(new CANNON.Cylinder(BIN_R * 0.85, BIN_R * 0.85, 0.01, 16), new CANNON.Vec3(0, 0.005, 0));
+buildBinBody(1);
 world.addBody(binBody);
 
 const ball = new CANNON.Body({ mass: 0.02, material: mBall, shape: new CANNON.Sphere(BALL_R), linearDamping: 0.08, angularDamping: 0.3 });
@@ -153,9 +160,11 @@ world.addBody(ball);
 ball.addEventListener("collide", (e) => { if (e.body === binBody && ball.position.y > BALL_R + 0.03) G.touchedBin = true; });
 
 // ===== ゲーム進行 =====
-const G = { n: 0, total: 0, results: [], flying: false, t: 0, still: 0, wind: 0, touchedBin: false, miracle: null, wasMiracle: false, miracleRate: 0.05 };
+const G = { n: 0, total: 0, results: [], flying: false, t: 0, still: 0, wind: 0, touchedBin: false, miracle: null, wasMiracle: false, miracleRate: 0.05, binScale: 1 };
 
 function placeBin() {
+  G.binScale = rand(0.5, 1.5);
+  buildBinBody(G.binScale);
   // 縦長画面は横の視野が狭いので、見える範囲に置く
   const z = -rand(2.0, 4.0), x = camera.aspect < 1 ? rand(-0.4, 0.9) : rand(-0.9, 0.9);
   binBody.position.set(x, 0, z);
@@ -220,7 +229,7 @@ function applyPos() {
 // ===== ミラクルショット：物理を無視して空中を旋回してから必ず入る =====
 function startMiracle() {
   const s = START.clone();
-  const top = new THREE.Vector3(binBody.position.x, BIN_H + 0.55, binBody.position.z);
+  const top = new THREE.Vector3(binBody.position.x, BIN_H * G.binScale + 0.55, binBody.position.z);
   const mid = s.clone().lerp(top, 0.5); mid.y = rand(1.7, 2.1);
   const n = new THREE.Vector3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize();
   const e1 = new THREE.Vector3().crossVectors(n, Math.abs(n.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize();
@@ -237,7 +246,7 @@ function stepMiracle(dt) {
     p.copy(M.s).multiplyScalar(a).addScaledVector(M.mid, b).addScaledVector(M.top, c);
     const env = Math.sin(Math.PI * u), ang = 2 * Math.PI * M.loops * u;
     p.addScaledVector(M.e1, M.R * env * (Math.cos(ang) - 1)).addScaledVector(M.e2, M.R * env * Math.sin(ang));
-    p.y = Math.max(p.y, BIN_H + 0.15);
+    p.y = Math.max(p.y, BIN_H * G.binScale + 0.15);
   } else {
     const u = Math.min(1, (M.t - M.dur) / M.drop);
     p.set(M.top.x, M.top.y + (BALL_R + 0.01 - M.top.y) * u * u, M.top.z);
@@ -273,7 +282,7 @@ $("throwBtn").addEventListener("click", throwBall);
 
 function isIn() {
   const dx = ball.position.x - binBody.position.x, dz = ball.position.z - binBody.position.z;
-  return Math.hypot(dx, dz) < BIN_R - 0.01 && ball.position.y < BIN_H;
+  return Math.hypot(dx, dz) < BIN_R * G.binScale - 0.01 && ball.position.y < BIN_H * G.binScale;
 }
 
 function settle() {
@@ -374,7 +383,7 @@ resize();
 placeBin(); resetBall(); updateGuide();
 showIntro();
 requestAnimationFrame(loop);
-window.__T = { G, ball, binBody, world, launchVel, isIn, settle, camera, resize };
+window.__T = { G, ball, binBody, world, launchVel, isIn, settle, camera, resize, placeBin };
 </script>
 </body>
 </html>
