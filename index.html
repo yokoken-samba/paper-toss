@@ -45,6 +45,7 @@
 </div>
 <div id="msg"></div>
 <div id="panel">
+  <div class="row"><label>🧻 位置</label><input id="posX" type="range" min="-100" max="100" value="0" step="5"><output id="posXV"></output></div>
   <div class="row"><label>📐 角度</label><input id="pitch" type="range" min="10" max="80" value="40"><output id="pitchV"></output></div>
   <div class="row"><label>↔️ 向き</label><input id="yaw" type="range" min="-25" max="25" value="0" step="0.5"><output id="yawV"></output></div>
   <div class="row"><label>💪 強さ</label><input id="power" type="range" min="1" max="100" value="50"><output id="powerV"></output></div>
@@ -61,6 +62,7 @@ const rand = (a, b) => a + Math.random() * (b - a);
 const THROWS = 3;
 const BALL_R = 0.045, BIN_R = 0.19, BIN_H = 0.34, WALL_T = 0.02;
 const START = new THREE.Vector3(0.28, 1.15, 0);
+const BASE_X = 0.28, CAM_X = -0.25;
 const BEST_KEY = "papertoss.best.v1";
 
 // ===== 3D 表示 =====
@@ -115,7 +117,12 @@ const paper = new THREE.Mesh(paperGeo, new THREE.MeshStandardMaterial({ color: "
 paper.castShadow = true; scene.add(paper);
 
 // 軌道ガイド（序盤だけ見せる）
-const guide = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({ color: "#d0504a", dashSize: 0.06, gapSize: 0.05 }));
+// WebGL の線は太くできないので、太めの点を並べて点線にする
+const GUIDE_N = 16;
+const guide = new THREE.Group();
+const guideMat = new THREE.MeshBasicMaterial({ color: "#ff1f8e" });
+const guideGeo = new THREE.SphereGeometry(0.016, 10, 8);
+for (let i = 0; i < GUIDE_N; i++) guide.add(new THREE.Mesh(guideGeo, guideMat));
 scene.add(guide);
 
 // ===== 物理 =====
@@ -146,10 +153,11 @@ world.addBody(ball);
 ball.addEventListener("collide", (e) => { if (e.body === binBody && ball.position.y > BALL_R + 0.03) G.touchedBin = true; });
 
 // ===== ゲーム進行 =====
-const G = { n: 0, total: 0, results: [], flying: false, t: 0, still: 0, wind: 0, touchedBin: false };
+const G = { n: 0, total: 0, results: [], flying: false, t: 0, still: 0, wind: 0, touchedBin: false, miracle: null, wasMiracle: false, miracleRate: 0.05 };
 
 function placeBin() {
-  const z = -rand(2.0, 4.0), x = rand(-0.9, 0.9);
+  // 縦長画面は横の視野が狭いので、見える範囲に置く
+  const z = -rand(2.0, 4.0), x = camera.aspect < 1 ? rand(-0.4, 0.9) : rand(-0.9, 0.9);
   binBody.position.set(x, 0, z);
   binGroup.position.set(x, 0, z);
   G.binDist = Math.hypot(x, z);
@@ -185,15 +193,75 @@ function updateGuide() {
   $("pitchV").textContent = $("pitch").value + "°";
   $("yawV").textContent = (yaw > 0 ? "右" : yaw < 0 ? "左" : "") + Math.abs(yaw) + "°";
   $("powerV").textContent = $("power").value;
+  const px = +$("posX").value;
+  $("posXV").textContent = px === 0 ? "中央" : (px > 0 ? "右" : "左") + Math.abs(px);
   if (G.flying) { guide.visible = false; return; }
-  const v = launchVel(), pts = [];
-  for (let t = 0; t <= 0.4; t += 0.02) pts.push(new THREE.Vector3(START.x + v.x * t, START.y + v.y * t - 4.91 * t * t, START.z + v.z * t));
-  guide.geometry.setFromPoints(pts); guide.computeLineDistances(); guide.visible = true;
+  applyPos();
+  const v = launchVel();
+  guide.children.forEach((m, i) => {
+    const t = (i + 1) * 0.025;
+    m.position.set(START.x + v.x * t, START.y + v.y * t - 4.91 * t * t, START.z + v.z * t);
+  });
+  guide.visible = true;
 }
-["pitch", "yaw", "power"].forEach((id) => $(id).addEventListener("input", updateGuide));
+["posX", "pitch", "yaw", "power"].forEach((id) => $(id).addEventListener("input", updateGuide));
+
+// 紙の初期位置（左右）。カメラも少しだけ一緒に動かす
+function applyPos() {
+  const k = +$("posX").value / 100;
+  START.x = BASE_X + k * 0.6;
+  // 縦長画面は横が狭いので、カメラを右に寄せて多めに追従させる
+  const portrait = camera.aspect < 1, base = portrait ? 0.4 : 0, f = portrait ? 0.25 : 0.15;
+  camera.position.x = CAM_X + base + k * f;
+  camera.lookAt(0.05 + base + k * f, 0.4, -2.6);
+  if (!G.flying) resetBall();
+}
+
+// ===== ミラクルショット：物理を無視して空中を旋回してから必ず入る =====
+function startMiracle() {
+  const s = START.clone();
+  const top = new THREE.Vector3(binBody.position.x, BIN_H + 0.55, binBody.position.z);
+  const mid = s.clone().lerp(top, 0.5); mid.y = rand(1.7, 2.1);
+  const n = new THREE.Vector3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize();
+  const e1 = new THREE.Vector3().crossVectors(n, Math.abs(n.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)).normalize();
+  const e2 = new THREE.Vector3().crossVectors(n, e1);
+  G.miracle = { t: 0, s, mid, top, e1, e2, loops: 2 + Math.floor(rand(0, 3)), R: rand(0.3, 0.55), dur: rand(2.6, 3.4), drop: 0.45, spin: new THREE.Vector3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).normalize() };
+}
+
+function stepMiracle(dt) {
+  const M = G.miracle;
+  M.t += dt;
+  const p = new THREE.Vector3();
+  if (M.t < M.dur) {
+    const u = M.t / M.dur, a = (1 - u) * (1 - u), b = 2 * (1 - u) * u, c = u * u;
+    p.copy(M.s).multiplyScalar(a).addScaledVector(M.mid, b).addScaledVector(M.top, c);
+    const env = Math.sin(Math.PI * u), ang = 2 * Math.PI * M.loops * u;
+    p.addScaledVector(M.e1, M.R * env * (Math.cos(ang) - 1)).addScaledVector(M.e2, M.R * env * Math.sin(ang));
+    p.y = Math.max(p.y, BIN_H + 0.15);
+  } else {
+    const u = Math.min(1, (M.t - M.dur) / M.drop);
+    p.set(M.top.x, M.top.y + (BALL_R + 0.01 - M.top.y) * u * u, M.top.z);
+  }
+  ball.position.set(p.x, p.y, p.z);
+  const q = new CANNON.Quaternion().setFromAxisAngle(new CANNON.Vec3(M.spin.x, M.spin.y, M.spin.z), dt * 14);
+  ball.quaternion.copy(q.mult(ball.quaternion));
+  if (M.t > M.dur + M.drop + 0.35) {
+    ball.velocity.setZero();
+    G.miracle = null; G.wasMiracle = true; G.touchedBin = false;
+    settle();
+  }
+}
 
 function throwBall() {
   if (G.flying || $("throwBtn").disabled) return;
+  G.wasMiracle = false;
+  if (Math.random() < G.miracleRate) {
+    startMiracle();
+    G.flying = true; G.t = 0;
+    $("throwBtn").disabled = true;
+    guide.visible = false;
+    return;
+  }
   const v = launchVel();
   ball.velocity.set(v.x, v.y, v.z);
   ball.angularVelocity.set(rand(-8, 8), rand(-8, 8), rand(-8, 8));
@@ -214,9 +282,9 @@ function settle() {
   if (isIn()) {
     const swish = !G.touchedBin;
     pts = 100 + Math.round(G.binDist * 20) + (swish ? 50 : 0);
-    text = swish ? "🎯 スパッ！" : "🎉 カコン…イン！";
+    text = G.wasMiracle ? "🌀 ミラクルショット！" : swish ? "🎯 スパッ！" : "🎉 カコン…イン！";
     sub = `+${pts}点${swish ? "（ノータッチ +50）" : ""}`;
-    G.results.push({ in: true, swish, pts, dist: G.binDist });
+    G.results.push({ in: true, swish, miracle: G.wasMiracle, pts, dist: G.binDist });
   } else {
     const d = Math.hypot(ball.position.x - binBody.position.x, ball.position.z - binBody.position.z);
     text = d < 0.45 ? "😣 おしい！" : "💨 はずれ…";
@@ -238,7 +306,7 @@ function showResult() {
   const ins = G.results.filter((r) => r.in).length;
   const rank = ins === 3 ? (G.results.every((r) => r.swish) ? "👑 ゴミ箱の神" : "🏆 パーフェクト！") : ins === 2 ? "🥈 なかなかの腕前" : ins === 1 ? "🥉 1本決めた！" : "🐣 つぎはがんばろう";
   $("modal").innerHTML = `<h2>${rank}</h2>
-    <table class="res">${G.results.map((r, i) => `<tr><td>${i + 1}投目</td><td>${r.dist.toFixed(1)}m</td><td>${r.in ? (r.swish ? "🎯 スパッ" : "🎉 イン") : "💨 はずれ"}</td><td>${r.pts}点</td></tr>`).join("")}</table>
+    <table class="res">${G.results.map((r, i) => `<tr><td>${i + 1}投目</td><td>${r.dist.toFixed(1)}m</td><td>${r.in ? (r.miracle ? "🌀 ミラクル" : r.swish ? "🎯 スパッ" : "🎉 イン") : "💨 はずれ"}</td><td>${r.pts}点</td></tr>`).join("")}</table>
     <p style="font-size:1.4rem"><b>合計 ${G.total} 点</b>${isBest ? "<br>✨ 自己ベスト更新！" : ""}</p>
     <p class="small">自己ベスト ${Math.max(best, G.total)} 点</p>
     <button id="again">🔁 もう一回</button>`;
@@ -258,7 +326,7 @@ function showIntro() {
 
 function showHelp() {
   $("modal").innerHTML = `<h2>❓ 遊び方</h2>
-    <p class="small" style="text-align:left">📐 角度・↔️ 向き・💪 強さ を決めて「投げる！」<br>🔴 点線は投げはじめの向きの目安<br>🍃 風で少し流されるよ<br>🎯 遠いほど高得点、ふちに当てずに入れるとボーナス</p>
+    <p class="small" style="text-align:left">🧻 位置で紙を左右に動かして、📐 角度・↔️ 向き・💪 強さ を決めて「投げる！」<br>🔴 点線は投げはじめの向きの目安<br>🍃 風で少し流されるよ<br>🎯 遠いほど高得点、ふちに当てずに入れるとボーナス</p>
     <button id="back">↩️ もどる</button>`;
   $("back").onclick = showIntro;
 }
@@ -279,7 +347,8 @@ function syncBall() {
 let last = performance.now();
 function loop(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
-  if (G.flying) {
+  if (G.miracle) stepMiracle(dt);
+  else if (G.flying) {
     // 風：横方向の空気の流れに引っぱられる
     ball.applyForce(new CANNON.Vec3(0.015 * (G.wind - ball.velocity.x), 0, 0));
     world.step(1 / 240, dt, 12);
@@ -298,13 +367,14 @@ function resize() {
   camera.aspect = w / h;
   camera.fov = w < h ? 68 : 52;
   camera.updateProjectionMatrix();
+  applyPos();
 }
 addEventListener("resize", resize);
 resize();
 placeBin(); resetBall(); updateGuide();
 showIntro();
 requestAnimationFrame(loop);
-window.__T = { G, ball, binBody, world, launchVel, isIn, settle };
+window.__T = { G, ball, binBody, world, launchVel, isIn, settle, camera, resize };
 </script>
 </body>
 </html>
