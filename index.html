@@ -9,7 +9,8 @@
   html, body { margin: 0; height: 100%; overflow: hidden; font-family: "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif; background: #222; color: #333; }
   #view { position: fixed; inset: 0; }
   #hud { position: fixed; top: 8px; left: 8px; right: 8px; display: flex; justify-content: space-between; gap: 8px; pointer-events: none; }
-  .pill { background: rgba(255,255,255,.9); border-radius: 999px; padding: 6px 12px; font-weight: bold; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
+  .pill { background: rgba(255,255,255,.9); border-radius: 999px; padding: 6px 12px; font-weight: bold; box-shadow: 0 1px 4px rgba(0,0,0,.3); white-space: nowrap; }
+  @media (max-width: 480px) { #hud { gap: 4px; } .pill { padding: 5px 8px; font-size: 12px; } .pill .lbl { display: none; } }
   #panel { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); width: min(460px, calc(100% - 16px)); background: rgba(255,255,255,.93); border-radius: 14px; padding: 10px 14px; box-shadow: 0 2px 10px rgba(0,0,0,.35); }
   .row { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
   .row label { width: 4.5em; font-weight: bold; white-space: nowrap; }
@@ -40,7 +41,8 @@
 <div id="view"></div>
 <div id="hud">
   <span class="pill" id="count">1 / 3 投目</span>
-  <span class="pill">🌀 扇風機 <span id="wind">-</span></span>
+  <span class="pill">🌀<span class="lbl"> 扇風機</span> <span id="wind">-</span></span>
+  <span class="pill" id="mult">🗑️ ×1.0</span>
   <span class="pill" id="score">0 点</span>
 </div>
 <div id="msg"></div>
@@ -197,10 +199,12 @@ ball.addEventListener("collide", (e) => {
 });
 
 // ===== ゲーム進行 =====
-const G = { n: 0, total: 0, results: [], flying: false, t: 0, still: 0, wind: 0, touchedBin: false, miracle: null, wasMiracle: false, miracleRate: 0.05, binScale: 1 };
+const G = { n: 0, total: 0, results: [], flying: false, t: 0, still: 0, wind: 0, touchedBin: false, miracle: null, wasMiracle: false, miracleRate: 0.05, binScale: 1, binMult: 1 };
 
 function placeBin() {
   G.binScale = rand(0.5, 1.5);
+  G.binMult = Math.round(Math.pow(1 / G.binScale, 1.5) * 10) / 10;
+  $("mult").textContent = `🗑️ ×${G.binMult.toFixed(1)}`;
   buildBinBody(G.binScale);
   // 縦長画面は横の視野が狭いので、見える範囲に置く
   const z = -rand(2.0, 4.0), x = camera.aspect < 1 ? rand(-0.4, 0.9) : rand(-0.9, 0.9);
@@ -327,10 +331,12 @@ function settle() {
   let pts = 0, text, sub = "";
   if (isIn()) {
     const swish = !G.touchedBin;
-    pts = 100 + Math.round(G.binDist * 20) + (swish ? 50 : 0);
+    // ゴミ箱が小さいほど高倍率（ミラクルショットは倍率なし）。ノータッチ +50 は倍率の外
+    const mult = G.wasMiracle ? 1 : G.binMult;
+    pts = Math.round((100 + Math.round(G.binDist * 20)) * mult) + (swish ? 50 : 0);
     text = G.wasMiracle ? "🌀 ミラクルショット！" : swish ? "🎯 スパッ！" : "🎉 カコン…イン！";
-    sub = `+${pts}点${swish ? "（ノータッチ +50）" : ""}`;
-    G.results.push({ in: true, swish, miracle: G.wasMiracle, pts, dist: G.binDist });
+    sub = `+${pts}点${mult !== 1 ? `（ゴミ箱 ×${mult.toFixed(1)}）` : ""}${swish ? "（ノータッチ +50）" : ""}`;
+    G.results.push({ in: true, swish, miracle: G.wasMiracle, pts, dist: G.binDist, mult });
   } else {
     const d = Math.hypot(ball.position.x - binBody.position.x, ball.position.z - binBody.position.z);
     text = d < 0.45 ? "😣 おしい！" : "💨 はずれ…";
@@ -352,7 +358,7 @@ function showResult() {
   const ins = G.results.filter((r) => r.in).length;
   const rank = ins === 3 ? (G.results.every((r) => r.swish) ? "👑 ゴミ箱の神" : "🏆 パーフェクト！") : ins === 2 ? "🥈 なかなかの腕前" : ins === 1 ? "🥉 1本決めた！" : "🐣 つぎはがんばろう";
   $("modal").innerHTML = `<h2>${rank}</h2>
-    <table class="res">${G.results.map((r, i) => `<tr><td>${i + 1}投目</td><td>${r.dist.toFixed(1)}m</td><td>${r.in ? (r.miracle ? "🌀 ミラクル" : r.swish ? "🎯 スパッ" : "🎉 イン") : "💨 はずれ"}</td><td>${r.pts}点</td></tr>`).join("")}</table>
+    <table class="res">${G.results.map((r, i) => `<tr><td>${i + 1}投目</td><td>${r.dist.toFixed(1)}m${r.in && r.mult !== 1 ? ` ×${r.mult.toFixed(1)}` : ""}</td><td>${r.in ? (r.miracle ? "🌀 ミラクル" : r.swish ? "🎯 スパッ" : "🎉 イン") : "💨 はずれ"}</td><td>${r.pts}点</td></tr>`).join("")}</table>
     <p style="font-size:1.4rem"><b>合計 ${G.total} 点</b>${isBest ? "<br>✨ 自己ベスト更新！" : ""}</p>
     <p class="small">自己ベスト ${Math.max(best, G.total)} 点</p>
     <button id="again">🔁 もう一回</button>`;
@@ -372,7 +378,7 @@ function showIntro() {
 
 function showHelp() {
   $("modal").innerHTML = `<h2>❓ 遊び方</h2>
-    <p class="small" style="text-align:left">🧻 位置で紙を左右に動かして、📐 角度・↔️ 向き・💪 強さ を決めて「投げる！」<br>🔴 点線は投げはじめの向きの目安<br>🌀 扇風機の風で少し流されるよ<br>🎯 遠いほど高得点、ふちに当てずに入れるとボーナス</p>
+    <p class="small" style="text-align:left">🧻 位置で紙を左右に動かして、📐 角度・↔️ 向き・💪 強さ を決めて「投げる！」<br>🔴 点線は投げはじめの向きの目安<br>🌀 扇風機の風で少し流されるよ<br>🎯 遠いほど高得点、ふちに当てずに入れるとボーナス<br>🗑️ 小さいゴミ箱ほど倍率アップ</p>
     <button id="back">↩️ もどる</button>`;
   $("back").onclick = showIntro;
 }
