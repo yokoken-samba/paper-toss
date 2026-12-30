@@ -40,7 +40,7 @@
 <div id="view"></div>
 <div id="hud">
   <span class="pill" id="count">1 / 3 投目</span>
-  <span class="pill">🍃 風 <span id="wind">-</span></span>
+  <span class="pill">🌀 扇風機 <span id="wind">-</span></span>
   <span class="pill" id="score">0 点</span>
 </div>
 <div id="msg"></div>
@@ -125,6 +125,40 @@ const guideGeo = new THREE.SphereGeometry(0.016, 10, 8);
 for (let i = 0; i < GUIDE_N; i++) guide.add(new THREE.Mesh(guideGeo, guideMat));
 scene.add(guide);
 
+// 扇風機（壁ぎわに置いて部屋の内側を向ける。羽根の回転は風の強さに比例）
+const fan = new THREE.Group();
+{
+  const white = new THREE.MeshStandardMaterial({ color: "#f4f4f2", roughness: 0.5 });
+  const gray = new THREE.MeshStandardMaterial({ color: "#9aa3ad", roughness: 0.4, metalness: 0.3 });
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.23, 0.05, 28), white); base.position.y = 0.025;
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.75, 12), white); pole.position.y = 0.42;
+  const motor = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.16, 18), white); motor.rotation.z = Math.PI / 2; motor.position.set(-0.08, 0.85, 0);
+  const guard = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.012, 8, 40), gray); guard.rotation.y = Math.PI / 2; guard.position.set(0.04, 0.85, 0);
+  const blades = new THREE.Group(); blades.position.set(0.03, 0.85, 0);
+  const bladeMat = new THREE.MeshStandardMaterial({ color: "#7fc4ef", transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+  for (let i = 0; i < 3; i++) {
+    const b = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 8), bladeMat);
+    b.scale.set(0.12, 1, 0.45); b.position.set(0, Math.cos(i * 2.094) * 0.11, Math.sin(i * 2.094) * 0.11);
+    b.rotation.x = i * 2.094; b.rotation.y = 0.35;
+    const holder = new THREE.Group(); holder.add(b); blades.add(holder);
+  }
+  blades.add(new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 8), gray));
+  for (const m of [base, pole, motor, guard]) { m.castShadow = true; fan.add(m); }
+  fan.add(blades); fan.userData.blades = blades;
+}
+scene.add(fan);
+
+// 風の向き（±x）に合わせて、反対側の壁ぎわに扇風機を置く
+function placeFan() {
+  const dir = G.wind >= 0 ? 1 : -1;
+  // 奥の方・画面の中心からの距離で置くと縦長画面でも見えやすい
+  const portrait = camera.aspect < 1, c = camera.position.x + 0.15;
+  fan.position.set(c - dir * (portrait ? rand(0.85, 1.1) : rand(1.5, 2.0)), 0, -rand(3.6, 5.4));
+  // ゴミ箱と重なったら奥へずらす
+  if (Math.abs(fan.position.x - binBody.position.x) < 0.75 && Math.abs(fan.position.z - binBody.position.z) < 0.75) fan.position.z = binBody.position.z - 0.85;
+  fan.rotation.y = dir > 0 ? 0 : Math.PI;
+}
+
 // ===== 物理 =====
 const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
 const mBall = new CANNON.Material("ball"), mFloor = new CANNON.Material("floor"), mBin = new CANNON.Material("bin");
@@ -157,7 +191,10 @@ world.addBody(binBody);
 const ball = new CANNON.Body({ mass: 0.02, material: mBall, shape: new CANNON.Sphere(BALL_R), linearDamping: 0.08, angularDamping: 0.3 });
 world.addBody(ball);
 // 底に落ちたときは数えず、側面やふちに当たったときだけ「タッチ」とする
-ball.addEventListener("collide", (e) => { if (e.body === binBody && ball.position.y > BALL_R + 0.03) G.touchedBin = true; });
+ball.addEventListener("collide", (e) => {
+  if (e.body === binBody && ball.position.y > BALL_R + 0.03) G.touchedBin = true;
+  if (e.body === floorBody && G.floorT < 0) G.floorT = 0;
+});
 
 // ===== ゲーム進行 =====
 const G = { n: 0, total: 0, results: [], flying: false, t: 0, still: 0, wind: 0, touchedBin: false, miracle: null, wasMiracle: false, miracleRate: 0.05, binScale: 1 };
@@ -181,12 +218,12 @@ function resetBall() {
 }
 
 function newThrow() {
-  G.flying = false; G.t = 0; G.still = 0; G.touchedBin = false;
+  G.flying = false; G.t = 0; G.still = 0; G.touchedBin = false; G.inT = 0; G.floorT = -1;
   G.wind = Math.round(rand(-1.2, 1.2) * 10) / 10;
-  placeBin(); resetBall();
+  placeBin(); placeFan(); resetBall();
   $("count").textContent = `${G.n + 1} / ${THROWS} 投目`;
   const w = Math.abs(G.wind);
-  $("wind").textContent = w < 0.15 ? "なし" : `${G.wind < 0 ? "⬅️" : "➡️"} ${w.toFixed(1)}`;
+  $("wind").textContent = w < 0.15 ? "止まってる" : `${G.wind < 0 ? "⬅️" : "➡️"} ${w.toFixed(1)}`;
   $("throwBtn").disabled = false;
   updateGuide();
 }
@@ -335,7 +372,7 @@ function showIntro() {
 
 function showHelp() {
   $("modal").innerHTML = `<h2>❓ 遊び方</h2>
-    <p class="small" style="text-align:left">🧻 位置で紙を左右に動かして、📐 角度・↔️ 向き・💪 強さ を決めて「投げる！」<br>🔴 点線は投げはじめの向きの目安<br>🍃 風で少し流されるよ<br>🎯 遠いほど高得点、ふちに当てずに入れるとボーナス</p>
+    <p class="small" style="text-align:left">🧻 位置で紙を左右に動かして、📐 角度・↔️ 向き・💪 強さ を決めて「投げる！」<br>🔴 点線は投げはじめの向きの目安<br>🌀 扇風機の風で少し流されるよ<br>🎯 遠いほど高得点、ふちに当てずに入れるとボーナス</p>
     <button id="back">↩️ もどる</button>`;
   $("back").onclick = showIntro;
 }
@@ -363,8 +400,13 @@ function loop(now) {
     world.step(1 / 240, dt, 12);
     G.t += dt;
     G.still = ball.velocity.length() < 0.06 ? G.still + dt : 0;
-    if ((G.t > 0.4 && G.still > 0.35) || G.t > 7 || ball.position.y < -1) settle();
+    // 中に入って0.6秒、または床に落ちて1.2秒たったら判定。どんなに長くても5秒で判定
+    G.inT = isIn() ? G.inT + dt : 0;
+    if (G.floorT >= 0) G.floorT += dt;
+    if ((G.t > 0.4 && G.still > 0.35) || G.inT > 0.6 || G.floorT > 1.2 || G.t > 5 || ball.position.y < -1) settle();
   }
+  // 扇風機の羽根（風の強さに合わせて回る）
+  fan.userData.blades.rotation.x += dt * Math.abs(G.wind) * 18;
   syncBall();
   renderer.render(scene, camera);
   requestAnimationFrame(loop);
@@ -380,10 +422,10 @@ function resize() {
 }
 addEventListener("resize", resize);
 resize();
-placeBin(); resetBall(); updateGuide();
+G.wind = 0.6; placeBin(); placeFan(); resetBall(); updateGuide();
 showIntro();
 requestAnimationFrame(loop);
-window.__T = { G, ball, binBody, world, launchVel, isIn, settle, camera, resize, placeBin, buildBinBody };
+window.__T = { G, ball, binBody, world, launchVel, isIn, settle, camera, resize, placeBin, buildBinBody, fan, placeFan };
 </script>
 </body>
 </html>
